@@ -1,0 +1,8 @@
+#!/bin/sh
+[ "$ACTION" = ifup ] || exit 0
+. /etc/vpnroute/vpnroute.conf
+[ "$INTERFACE" = "$VPN_IF" ] || exit 0
+
+MTU=$(uci -q get "network.$VPN_IF.mtu")
+[ -n "$MTU" ] && [ -n "$DEVICE" ] && ip link set "$DEVICE" mtu "$MTU"
+/usr/bin/vpnroute-nft keep

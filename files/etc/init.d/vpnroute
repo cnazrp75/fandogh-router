@@ -1,0 +1,19 @@
+#!/bin/sh /etc/rc.common
+START=95
+STOP=10
+
+start() {
+	/usr/bin/vpnroute-nft
+}
+
+stop() {
+	ip rule del fwmark 0x100 table 100 2>/dev/null
+	ip rule del to 8.8.8.8 table 100 2>/dev/null
+	nft delete table inet vpnroute 2>/dev/null
+	return 0
+}
+
+restart() {
+	stop
+	start
+}

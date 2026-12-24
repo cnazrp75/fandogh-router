@@ -1,0 +1,110 @@
+#!/bin/sh
+set -u
+
+CONF_DIR=/etc/vpnroute
+CACHE=$CONF_DIR/cache
+OUT=/etc/dnsmasq.d/10-vpnroute.conf
+TMP=$(mktemp -d)
+VPN_RESOLVER=8.8.8.8
+CHOCO=https://raw.githubusercontent.com/Chocolate4U/Iran-v2ray-rules/release
+SOURCES="raw.githubusercontent.com api.ooni.io core.telegram.org"
+
+trap 'rm -rf "$TMP"' EXIT INT TERM
+mkdir -p "$CACHE" "$CONF_DIR/nets.d" /etc/dnsmasq.d
+
+log() { logger -t vpnroute "$*"; echo "$*"; }
+
+norm() {
+  sed -e 's/\r$//' -e 's/^domain://' -e 's/^full://' \
+      -e 's/[[:space:]]*#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$@" \
+  | tr 'A-Z' 'a-z' \
+  | grep -E '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+}
+
+emit() {
+  echo "address=/use-application-dns.net/"
+  awk -v r="$VPN_RESOLVER" '{print "server=/"$0"/"r; print "nftset=/"$0"/4#inet#vpnroute#vpn_domains"}' "$1"
+  awk '{print "server=/"$0"/#"; print "nftset=/"$0"/4#inet#vpnroute#direct_domains"}' "$2"
+}
+
+fetch() {
+  if curl -fsSL --retry 2 --max-time 120 "$2" -o "$TMP/raw"; then
+    n=$(wc -l < "$TMP/raw")
+    if [ "$n" -ge "$3" ]; then
+      cp "$TMP/raw" "$CACHE/$1"
+      log "fetched $1 ($n lines)"
+      return
+    fi
+    log "WARN $1 too short ($n lines), keeping the old copy"
+  else
+    log "WARN could not fetch $1, keeping the old copy"
+  fi
+}
+
+norm "$CONF_DIR/exclude.txt" | sort -u > "$TMP/exclude"
+
+if [ ! -s "$OUT" ]; then
+  echo "$SOURCES" | tr ' ' '\n' > "$TMP/boot"
+  emit "$TMP/boot" "$TMP/exclude" > "$OUT"
+  /etc/init.d/dnsmasq restart
+  sleep 3
+fi
+
+fetch sanctioned.txt "$CHOCO/sanctioned.txt" 2000
+fetch social.txt "$CHOCO/social.txt" 300
+
+SINCE=$(date -d @$(($(date +%s) - 7776000)) +%Y-%m-%d)
+UNTIL=$(date +%Y-%m-%d)
+OONI="https://api.ooni.io/api/v1/aggregation?probe_cc=IR&test_name=web_connectivity&since=$SINCE&until=$UNTIL&axis_x=domain&limit=20000"
+if curl -fsSL --retry 2 --max-time 180 "$OONI" -o "$TMP/ooni.json"; then
+  jq -r '.result[]
+         | select(.measurement_count >= 10)
+         | select(((.anomaly_count + .confirmed_count) / .measurement_count) >= 0.6)
+         | .domain' "$TMP/ooni.json" 2>/dev/null | sort -u > "$TMP/ooni"
+  n=$(wc -l < "$TMP/ooni")
+  if [ "$n" -ge 200 ]; then
+    cp "$TMP/ooni" "$CACHE/ooni.txt"
+    log "fetched ooni.txt ($n domains)"
+  else
+    log "WARN ooni result too short ($n), keeping the old copy"
+  fi
+else
+  log "WARN could not fetch ooni.txt, keeping the old copy"
+fi
+
+if curl -fsSL --retry 2 --max-time 60 https://core.telegram.org/resources/cidr.txt -o "$TMP/tg"; then
+  grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$' "$TMP/tg" > "$TMP/tg4"
+  n=$(wc -l < "$TMP/tg4")
+  if [ "$n" -ge 5 ]; then
+    cp "$TMP/tg4" "$CONF_DIR/nets.d/telegram.txt"
+    log "fetched telegram ranges ($n)"
+  fi
+else
+  log "WARN could not fetch telegram ranges, keeping the old copy"
+fi
+
+for f in "$CACHE/sanctioned.txt" "$CACHE/social.txt" "$CACHE/ooni.txt" "$CONF_DIR/manual.txt"; do
+  [ -f "$f" ] && norm "$f"
+done > "$TMP/all"
+echo "$SOURCES" | tr ' ' '\n' >> "$TMP/all"
+sort -u "$TMP/all" > "$TMP/vpn"
+
+awk 'FILENAME == ARGV[1] { drop[$0] = 1; next }
+     {
+       s = $0
+       while (1) {
+         if (s in drop) next
+         i = index(s, ".")
+         if (!i) break
+         s = substr(s, i + 1)
+       }
+       print
+     }' "$TMP/exclude" "$TMP/vpn" > "$TMP/final"
+
+n=$(wc -l < "$TMP/final")
+[ "$n" -ge 500 ] || { log "ERROR only $n domains, the old list stays"; exit 1; }
+
+emit "$TMP/final" "$TMP/exclude" > "$TMP/conf"
+dnsmasq --test -C "$TMP/conf" 2>/dev/null || { log "ERROR generated config is invalid, the old list stays"; exit 1; }
+cp "$TMP/conf" "$OUT"
+log "list ready: $n domains go through the VPN"

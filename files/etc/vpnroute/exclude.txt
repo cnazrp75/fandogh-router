@@ -1,0 +1,3 @@
+# These never go through the VPN, even if a downloaded list has them.
+# After editing run: vpnroute-apply
+tax.gov.ir

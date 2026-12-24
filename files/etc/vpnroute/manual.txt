@@ -1,0 +1,19 @@
+# These always go through the VPN. One domain per line, subdomains included.
+# After editing run: vpnroute-apply
+youtube.com
+youtu.be
+googlevideo.com
+ytimg.com
+ggpht.com
+youtubei.googleapis.com
+jnn-pa.googleapis.com
+googleusercontent.com
+gstatic.com
+telegram.org
+t.me
+instagram.com
+cdninstagram.com
+reddit.com
+npmjs.com
+registry.npmjs.org
+nvidia.com

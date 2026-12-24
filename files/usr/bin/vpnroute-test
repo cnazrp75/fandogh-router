@@ -1,0 +1,25 @@
+#!/bin/sh
+[ $# -gt 0 ] || set -- youtube.com digikala.com
+. /etc/vpnroute/vpnroute.conf
+DEV=$(ifstatus "$VPN_IF" | jsonfilter -e '@.l3_device')
+[ -n "$DEV" ] || echo "WARNING: the VPN interface '$VPN_IF' is down"
+
+in_set() { nft get element inet vpnroute "$1" "{ $2 }" >/dev/null 2>&1; }
+
+for d in "$@"; do
+  ip=$(nslookup -type=a "$d" 127.0.0.1 2>/dev/null | awk '/^Name:/ { seen = 1 } seen && /^Address/ { print $NF; exit }')
+  if [ -z "$ip" ]; then
+    echo "$d: no DNS answer"
+    continue
+  fi
+  mark=0
+  if ! in_set direct_domains "$ip"; then
+    if in_set vpn_domains "$ip" || in_set vpn_nets "$ip"; then mark=0x100; fi
+  fi
+  out=$(ip route get "$ip" mark "$mark" | sed -n 's/.* dev \([^ ]*\).*/\1/p')
+  if [ -n "$DEV" ] && [ "$out" = "$DEV" ]; then
+    echo "$d ($ip): VPN"
+  else
+    echo "$d ($ip): direct"
+  fi
+done
